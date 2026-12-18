@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,17 @@ const parseLatLng = (url: string | null): { lat: number; lng: number } | null =>
   return { lat: parseFloat(match[1]), lng: parseFloat(match[2]) };
 };
 
+// Short reason for a failed API call: the backend's `{"error": "..."}` text when it
+// sends one (400s), otherwise the HTTP status or network error.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const describeApiError = (e: any): string => {
+  const status = e?.response?.status;
+  const backendMsg = e?.response?.data?.error ?? e?.response?.data?.detail;
+  if (backendMsg) return `${backendMsg}${status ? ` (HTTP ${status})` : ""}`;
+  if (status) return `HTTP ${status}`;
+  return e?.message ?? "unknown error";
+};
+
 const Dashboard = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [viewType, setViewType] = useState("list");
@@ -46,6 +57,10 @@ const Dashboard = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [scans, setScans] = useState<Scan[]>([]);
   const [scanLocations, setScanLocations] = useState<ScanLocation[]>([]);
+  // Total scans the locations endpoint says exist (it returns at most 500)
+  const [scanLocationsTotal, setScanLocationsTotal] = useState(0);
+  const [scanLocationsError, setScanLocationsError] = useState<string | null>(null);
+  const [scanLocationsLoading, setScanLocationsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,19 +73,28 @@ const Dashboard = () => {
     if (durationFilter === "custom" && customStartDate && customEndDate) {
       return `${format(customStartDate, "MMM d, yyyy")} - ${format(customEndDate, "MMM d, yyyy")}`;
     }
+    if (durationFilter === "custom") return "custom range";
     return durationLabels[durationFilter] || "last 30 days";
   };
 
-  // Map markers — this endpoint is QR-only; no type filter needed
-  const locationDataForMap = scanLocations.map((loc, index) => ({
-    id: index + 1,
-    lat: loc.latitude,
-    lng: loc.longitude,
-    status: loc.result,
-    location: loc.reference_id,
-    date: new Date(loc.scanned_at).toLocaleDateString(),
-    maps_url: loc.maps_url
-  }));
+  const customRangeIncomplete = durationFilter === "custom" && (!customStartDate || !customEndDate);
+
+  // Map markers — this endpoint is QR-only; no type filter needed.
+  const locationDataForMap = useMemo(() => {
+    // Custom range with a date still missing: show nothing rather than every scan
+    if (customRangeIncomplete) return [];
+    // The locations endpoint applies the date range itself (in IST), so no client-side filter
+    return scanLocations
+      .map((loc, index) => ({
+        id: index + 1,
+        lat: loc.latitude,
+        lng: loc.longitude,
+        status: loc.result,
+        location: loc.reference_id,
+        scannedAt: loc.scanned_at,
+        maps_url: loc.maps_url
+      }));
+  }, [scanLocations, customRangeIncomplete]);
 
   // Sync view type from URL
   useEffect(() => {
@@ -86,6 +110,15 @@ const Dashboard = () => {
   // than from a separate reset useEffect.
   const filterKey = `${durationFilter}|${resultFilter}|${searchQuery}|${sortBy}|${customStartDate}|${customEndDate}`;
   const prevFilterKeyRef = React.useRef(filterKey);
+  const locationsRequestRef = React.useRef(0);
+  const dataRequestRef = React.useRef(0);
+
+  const rangeKey = `${durationFilter}|${customStartDate}|${customEndDate}`;
+  const rangeFilters = {
+    duration: durationFilter,
+    startDate: customStartDate ? format(customStartDate, "yyyy-MM-dd") : undefined,
+    endDate: customEndDate ? format(customEndDate, "yyyy-MM-dd") : undefined
+  };
 
   useEffect(() => {
     const filtersChanged = prevFilterKeyRef.current !== filterKey;
@@ -99,46 +132,85 @@ const Dashboard = () => {
       return; // the setCurrentPage will trigger this effect again with page=1
     }
 
+    // Custom range picked but only one end chosen yet — keep showing the current data
+    if (customRangeIncomplete) return;
+
+    // Ignore responses from an older filter selection that resolve late
+    const requestId = ++dataRequestRef.current;
+    const isStale = () => requestId !== dataRequestRef.current;
+
     const fetchData = async () => {
       try {
         setLoading(true);
         setError(null);
 
         const filters = {
-          duration: durationFilter,
-          startDate: customStartDate ? format(customStartDate, "yyyy-MM-dd") : undefined,
-          endDate: customEndDate ? format(customEndDate, "yyyy-MM-dd") : undefined,
+          ...rangeFilters,
           search: searchQuery || undefined,
           sort: sortBy,
           result: resultFilter
         };
 
-        // Stats + scans fail together; locations failure is non-fatal
+        // Stats + scans fail together
         const [statsResponse, scansResponse] = await Promise.all([
           getDashboardStats(filters),
           getScans({ ...filters, page, page_size: PAGE_SIZE })
         ]);
+        if (isStale()) return;
 
         setStats(statsResponse);
         setScans(scansResponse.results);
         setTotalCount(scansResponse.count);
         setTotalPages(scansResponse.total_pages);
-
-        // Map locations are best-effort — a failure here shouldn't blank the table
-        getScanLocations()
-          .then(setScanLocations)
-          .catch((err) => console.error("Failed to load map locations:", err));
       } catch (err) {
-        console.error("Error fetching dashboard data:", err);
-        setError("Failed to load dashboard data");
+        if (isStale()) return;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const e = err as any;
+        const status = e?.response?.status;
+        console.error("Error fetching dashboard data:", {
+          url: e?.config?.url,
+          status,
+          response: e?.response?.data,
+          message: e?.message
+        });
+        // Clear the old numbers so they can't pass as the newly selected range
+        setStats(null);
+        setScans([]);
+        setError(`Failed to load dashboard data for the selected range: ${describeApiError(e)}`);
       } finally {
-        setLoading(false);
+        if (!isStale()) setLoading(false);
       }
     };
 
     fetchData();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, currentPage]);
+
+  // Map locations depend only on the date range, and load independently of the
+  // stats/table so a failure in one doesn't leave the other showing an old range.
+  useEffect(() => {
+    if (customRangeIncomplete) return;
+    const requestId = ++locationsRequestRef.current;
+    setScanLocationsError(null);
+    setScanLocationsLoading(true);
+    getScanLocations(rangeFilters)
+      .then((res) => {
+        if (requestId !== locationsRequestRef.current) return;
+        setScanLocations(res.results);
+        setScanLocationsTotal(res.count ?? res.results.length);
+      })
+      .catch((err) => {
+        if (requestId !== locationsRequestRef.current) return;
+        console.error("Failed to load map locations:", err);
+        setScanLocations([]);
+        setScanLocationsTotal(0);
+        setScanLocationsError(describeApiError(err));
+      })
+      .finally(() => {
+        if (requestId === locationsRequestRef.current) setScanLocationsLoading(false);
+      });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeKey]);
 
   const handleSearch = () => setSearchQuery(searchTerm);
 
@@ -159,7 +231,7 @@ const Dashboard = () => {
               <div className="flex items-center gap-2">
                 <img src="/total-scans.png" className="w-6 h-6 flex-shrink-0" />
                 <span className="text-3xl font-bold text-gray-900">
-                  {loading ? "..." : stats?.total_scans?.toLocaleString() || "0"}
+                  {loading ? "..." : error || customRangeIncomplete ? "—" : stats?.total_scans?.toLocaleString() || "0"}
                 </span>
               </div>
             </CardContent>
@@ -172,7 +244,7 @@ const Dashboard = () => {
               <div className="flex items-center gap-2">
                 <img src="/result-genuine.png" className="w-6 h-6 flex-shrink-0" />
                 <span className="text-3xl font-bold text-gray-900">
-                  {loading ? "..." : stats?.genuine_scans?.toLocaleString() || "0"}
+                  {loading ? "..." : error || customRangeIncomplete ? "—" : stats?.genuine_scans?.toLocaleString() || "0"}
                 </span>
               </div>
             </CardContent>
@@ -185,7 +257,7 @@ const Dashboard = () => {
               <div className="flex items-center gap-2">
                 <img src="/result-counterfeit.png" className="w-6 h-6 flex-shrink-0" />
                 <span className="text-3xl font-bold text-gray-900">
-                  {loading ? "..." : stats?.tampered_scans?.toLocaleString() || "0"}
+                  {loading ? "..." : error || customRangeIncomplete ? "—" : stats?.tampered_scans?.toLocaleString() || "0"}
                 </span>
               </div>
             </CardContent>
@@ -240,8 +312,32 @@ const Dashboard = () => {
 
       {viewType === "map" ? (
         <div className="bg-white rounded-lg shadow-sm border-none">
+          {error && <div className="px-4 py-2 text-sm text-red-600 border-b border-gray-100">{error}</div>}
+          {scanLocationsError && (
+            <div className="px-4 py-2 text-sm text-red-600 border-b border-gray-100">
+              Failed to load scan locations for the selected range: {scanLocationsError}
+            </div>
+          )}
+          {!customRangeIncomplete && scanLocationsTotal > scanLocations.length && (
+            <div className="px-4 py-2 text-sm text-amber-700 bg-amber-50 border-b border-amber-100 rounded-t-lg">
+              The map is showing the {scanLocations.length.toLocaleString()} scans returned out of{" "}
+              {scanLocationsTotal.toLocaleString()} in total. Narrow the date range to see the rest.
+            </div>
+          )}
           <div className="h-96 relative" id="map-container">
             <WorldMap locationData={locationDataForMap} />
+            {!customRangeIncomplete && scanLocationsLoading && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 bg-white shadow-md rounded-full px-4 py-1.5 text-sm text-gray-700 pointer-events-none">
+                Loading scans…
+              </div>
+            )}
+            {customRangeIncomplete && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/60 rounded-md pointer-events-none">
+                <div className="bg-white shadow-md rounded-lg px-4 py-3 text-sm text-gray-700">
+                  Pick a start and end date to see scans on the map
+                </div>
+              </div>
+            )}
           </div>
         </div>
       ) : (

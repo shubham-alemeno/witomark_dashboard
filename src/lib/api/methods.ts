@@ -87,13 +87,38 @@ export const getScans = async (filters: DashboardFilters = {}): Promise<Paginate
 // ============================================================
 // Map view
 // ============================================================
-export const getScanLocations = async (): Promise<ScanLocation[]> => {
-  // Returns all scan locations for the map — no filters applied.
-  // Request a large page_size in case the endpoint paginates by default.
-  const response = await apiClient.get<ScanLocationsResponse>(
-    `/api/company/qr-scan-locations/?page_size=500`
+// The endpoint returns at most 500 scans a page (newest first). We load every page,
+// up to MAX_LOCATION_PAGES, so a range with thousands of scans still shows them all.
+const LOCATION_PAGE_SIZE = 500;
+const MAX_LOCATION_PAGES = 20; // 10,000 scans
+const LOCATION_PAGE_CONCURRENCY = 4;
+
+export const getScanLocations = async (filters: DashboardFilters = {}): Promise<ScanLocationsResponse> => {
+  // Same duration params as stats/scan-data, so the map matches the stat cards' range
+  const params = new URLSearchParams();
+  buildDurationParams(params, filters);
+  params.set("page_size", String(LOCATION_PAGE_SIZE));
+  const fetchPage = async (page: number) => {
+    params.set("page", String(page));
+    const response = await apiClient.get<ScanLocationsResponse>(`/api/company/qr-scan-locations/?${params.toString()}`);
+    return response.data;
+  };
+
+  const first = await fetchPage(1);
+  const totalPages = Math.min(
+    first.total_pages ?? Math.ceil((first.count ?? 0) / LOCATION_PAGE_SIZE),
+    MAX_LOCATION_PAGES
   );
-  return response.data.results;
+
+  const pages: ScanLocation[][] = [first.results];
+  const remaining = Array.from({ length: Math.max(0, totalPages - 1) }, (_, i) => i + 2);
+  for (let i = 0; i < remaining.length; i += LOCATION_PAGE_CONCURRENCY) {
+    const batch = await Promise.all(remaining.slice(i, i + LOCATION_PAGE_CONCURRENCY).map(fetchPage));
+    pages.push(...batch.map((b) => b.results));
+  }
+
+  // count stays the backend's total, so the Dashboard can say when the cap cut scans off
+  return { ...first, results: pages.flat() };
 };
 
 // ============================================================

@@ -151,6 +151,10 @@ export interface ScanLocation {
 }
 
 export interface ScanLocationsResponse {
-  count: number;
+  count: number; // total for the filters, across all pages
+  page?: number;
+  page_size?: number;
+  total_pages?: number;
+  next?: string | null;
   results: ScanLocation[];
 }
