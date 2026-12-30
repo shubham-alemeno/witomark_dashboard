@@ -23,7 +23,9 @@ const router = createBrowserRouter([
     children: [
       { index: true, element: <Dashboard /> },
       { path: "dashboard", element: <Dashboard /> },
-      { path: "my-qr-fingerprints", element: <MyWitomarks /> },
+      { path: "my-qr-fingerprints", element: <MyWitomarks key="qr" type="qr" /> },
+      { path: "my-sqr-fingerprints", element: <MyWitomarks key="sqr" type="sqr" /> },
+      { path: "my-wqr-fingerprints", element: <MyWitomarks key="wqr" type="wqr" /> },
       { path: "my-products", element: <MyProducts /> },
       { path: "my-printers", element: <MyPrinters /> }
     ]

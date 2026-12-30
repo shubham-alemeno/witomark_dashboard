@@ -74,6 +74,7 @@ export const getDashboardStats = async (filters: DashboardFilters = {}): Promise
 export const getScans = async (filters: DashboardFilters = {}): Promise<Paginated<Scan>> => {
   const params = new URLSearchParams();
   buildDurationParams(params, filters);
+  params.set("type", filters.type ?? "qr");
   if (filters.search) params.set("search", filters.search);
   if (filters.sort === "oldest") params.set("sort", "oldest");
   if (filters.result && filters.result !== "all") params.set("result", filters.result);
@@ -97,6 +98,8 @@ export const getScanLocations = async (filters: DashboardFilters = {}): Promise<
   // Same duration params as stats/scan-data, so the map matches the stat cards' range
   const params = new URLSearchParams();
   buildDurationParams(params, filters);
+  // The path says "qr" for backward compatibility; `type` picks the marker family
+  params.set("type", filters.type ?? "qr");
   params.set("page_size", String(LOCATION_PAGE_SIZE));
   const fetchPage = async (page: number) => {
     params.set("page", String(page));
@@ -126,12 +129,19 @@ export const getScanLocations = async (filters: DashboardFilters = {}): Promise<
 // ============================================================
 export const getWitomarks = async (filters: ListFilters = {}): Promise<Paginated<Witomark>> => {
   const params = new URLSearchParams();
+  const type = filters.type ?? "qr";
+  // "qr" is the endpoint's default, so the QR request stays as it always was
+  if (type !== "qr") params.set("type", type);
   if (filters.search) params.set("search", filters.search);
   if (filters.status && filters.status !== "All") params.set("status", filters.status);
   params.set("page", String(filters.page ?? 1));
   params.set("page_size", String(filters.page_size ?? 20));
 
   const response = await apiClient.get(`/api/fingerprints/witomarks/?${params.toString()}`);
+  // A backend that doesn't know `type` ignores it and returns QR codes. Never list those as SQR/WQR.
+  if (type !== "qr" && response.data.results.some((w: Witomark) => w.type?.toLowerCase() !== type)) {
+    throw new Error(`witomarks endpoint ignored type=${type}`);
+  }
   return response.data;
 };
 

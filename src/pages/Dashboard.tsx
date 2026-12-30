@@ -11,9 +11,15 @@ import { format } from "date-fns";
 import WorldMap from "@/components/WorldMap";
 import TablePagination from "@/components/TablePagination";
 import { getDashboardStats, getScans, getScanLocations } from "@/lib/api/methods";
-import { DashboardStats, Scan, ScanLocation } from "@/lib/api/types";
+import { DashboardStats, Scan, ScanLocation, ScanType } from "@/lib/api/types";
 
 const PAGE_SIZE = 20;
+
+const SCAN_TYPES: { value: ScanType; label: string }[] = [
+  { value: "qr", label: "QR" },
+  { value: "sqr", label: "SQR" },
+  { value: "wqr", label: "WQR" }
+];
 
 const durationLabels: Record<string, string> = {
   "7days": "last 7 days",
@@ -49,6 +55,7 @@ const Dashboard = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("latest");
   const [resultFilter, setResultFilter] = useState("all");
+  const [scanType, setScanType] = useState<ScanType>("qr");
   const [durationFilter, setDurationFilter] = useState("30days");
   const [customStartDate, setCustomStartDate] = useState<Date | undefined>();
   const [customEndDate, setCustomEndDate] = useState<Date | undefined>();
@@ -79,7 +86,9 @@ const Dashboard = () => {
 
   const customRangeIncomplete = durationFilter === "custom" && (!customStartDate || !customEndDate);
 
-  // Map markers — this endpoint is QR-only; no type filter needed.
+  const scanTypeLabel = SCAN_TYPES.find((t) => t.value === scanType)?.label;
+
+  // Map markers for the selected scan type
   const locationDataForMap = useMemo(() => {
     // Custom range with a date still missing: show nothing rather than every scan
     if (customRangeIncomplete) return [];
@@ -108,12 +117,12 @@ const Dashboard = () => {
   // When filters change (not page), always resets to page 1 to avoid a
   // double-fetch: we derive the effective page inside the effect rather
   // than from a separate reset useEffect.
-  const filterKey = `${durationFilter}|${resultFilter}|${searchQuery}|${sortBy}|${customStartDate}|${customEndDate}`;
+  const filterKey = `${scanType}|${durationFilter}|${resultFilter}|${searchQuery}|${sortBy}|${customStartDate}|${customEndDate}`;
   const prevFilterKeyRef = React.useRef(filterKey);
   const locationsRequestRef = React.useRef(0);
   const dataRequestRef = React.useRef(0);
 
-  const rangeKey = `${durationFilter}|${customStartDate}|${customEndDate}`;
+  const locationsKey = `${scanType}|${durationFilter}|${customStartDate}|${customEndDate}`;
   const rangeFilters = {
     duration: durationFilter,
     startDate: customStartDate ? format(customStartDate, "yyyy-MM-dd") : undefined,
@@ -146,6 +155,7 @@ const Dashboard = () => {
 
         const filters = {
           ...rangeFilters,
+          type: scanType,
           search: searchQuery || undefined,
           sort: sortBy,
           result: resultFilter
@@ -186,14 +196,14 @@ const Dashboard = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, currentPage]);
 
-  // Map locations depend only on the date range, and load independently of the
+  // Map locations depend only on the scan type and date range, and load independently of the
   // stats/table so a failure in one doesn't leave the other showing an old range.
   useEffect(() => {
     if (customRangeIncomplete) return;
     const requestId = ++locationsRequestRef.current;
     setScanLocationsError(null);
     setScanLocationsLoading(true);
-    getScanLocations(rangeFilters)
+    getScanLocations({ ...rangeFilters, type: scanType })
       .then((res) => {
         if (requestId !== locationsRequestRef.current) return;
         setScanLocations(res.results);
@@ -210,7 +220,7 @@ const Dashboard = () => {
         if (requestId === locationsRequestRef.current) setScanLocationsLoading(false);
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rangeKey]);
+  }, [locationsKey]);
 
   const handleSearch = () => setSearchQuery(searchTerm);
 
@@ -226,7 +236,7 @@ const Dashboard = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 flex-1">
           <Card className="bg-[#ffebc7]">
             <CardContent className="p-4">
-              <p className="text-sm text-gray-600 mb-1">Total scans in</p>
+              <p className="text-sm text-gray-600 mb-1">Total scans (all types) in</p>
               <p className="text-sm text-gray-600 mb-2">{getDurationLabel()}</p>
               <div className="flex items-center gap-2">
                 <img src="/total-scans.png" className="w-6 h-6 flex-shrink-0" />
@@ -239,7 +249,7 @@ const Dashboard = () => {
 
           <Card className="bg-[#c6f4ee]">
             <CardContent className="p-4">
-              <p className="text-sm text-gray-600 mb-1">Total genuine scans in</p>
+              <p className="text-sm text-gray-600 mb-1">Genuine scans (all types) in</p>
               <p className="text-sm text-gray-600 mb-2">{getDurationLabel()}</p>
               <div className="flex items-center gap-2">
                 <img src="/result-genuine.png" className="w-6 h-6 flex-shrink-0" />
@@ -252,7 +262,7 @@ const Dashboard = () => {
 
           <Card className="bg-[#ffe1e1]">
             <CardContent className="p-4">
-              <p className="text-sm text-gray-600 mb-1">Total tampered scans in</p>
+              <p className="text-sm text-gray-600 mb-1">Tampered scans (all types) in</p>
               <p className="text-sm text-gray-600 mb-2">{getDurationLabel()}</p>
               <div className="flex items-center gap-2">
                 <img src="/result-counterfeit.png" className="w-6 h-6 flex-shrink-0" />
@@ -268,7 +278,7 @@ const Dashboard = () => {
         <div className="flex flex-col gap-4 min-w-fit">
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-600">Duration:</span>
+              <span className="text-sm text-gray-600 min-w-[60px]">Duration:</span>
               <Select value={durationFilter} onValueChange={setDurationFilter}>
                 <SelectTrigger className="w-40">
                   <SelectValue />
@@ -290,6 +300,21 @@ const Dashboard = () => {
                 className="flex-shrink-0"
               />
             )}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-gray-600 min-w-[60px]">Type:</span>
+            <Select value={scanType} onValueChange={(v) => setScanType(v as ScanType)}>
+              <SelectTrigger className="w-40" aria-label="Scan type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SCAN_TYPES.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>
+                    {t.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           <div className="flex w-fit mx-auto bg-white rounded-lg border-none shadow-sm">
             <Button
@@ -331,6 +356,11 @@ const Dashboard = () => {
                 Loading scans…
               </div>
             )}
+            {!customRangeIncomplete && !scanLocationsLoading && !scanLocationsError && scanLocations.length === 0 && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 bg-white shadow-md rounded-full px-4 py-1.5 text-sm text-gray-700 pointer-events-none">
+                No {scanTypeLabel} scans with a location in this period
+              </div>
+            )}
             {customRangeIncomplete && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/60 rounded-md pointer-events-none">
                 <div className="bg-white shadow-md rounded-lg px-4 py-3 text-sm text-gray-700">
@@ -349,7 +379,7 @@ const Dashboard = () => {
                 <div className="relative flex-1">
                   <div className="w-[300px]">
                     <Input
-                      placeholder="Search product by name"
+                      placeholder={scanType === "wqr" ? "Search signature by name" : "Search product by name"}
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleSearch()}
