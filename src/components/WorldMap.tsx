@@ -5,6 +5,7 @@ import "leaflet/dist/leaflet.css";
 
 interface LocationData {
   id: number;
+  type?: string;
   lat: number;
   lng: number;
   status: string;
@@ -187,7 +188,10 @@ const ScanRow = ({ point }: { point: LocationData }) => (
       style={{ background: isGenuine(point.status) ? GENUINE : TAMPERED }}
     />
     <div className="min-w-0 flex-1">
-      <div className="font-medium text-gray-900 truncate">{point.location}</div>
+      <div className="font-medium text-gray-900 truncate">
+        {point.location}
+        {point.type && <span className="ml-1.5 text-[11px] font-normal text-gray-500">{point.type.toUpperCase()}</span>}
+      </div>
       <div className="text-[11px] text-gray-500">
         <span className={`capitalize ${isGenuine(point.status) ? "text-green-600" : "text-red-600"}`}>
           {point.status}

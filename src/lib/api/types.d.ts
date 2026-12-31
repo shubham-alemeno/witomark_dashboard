@@ -57,7 +57,7 @@ export interface Paginated<T> {
 export type ScanType = "qr" | "sqr" | "wqr";
 
 export interface DashboardFilters {
-  type?: ScanType; // scan table and map only; stats always cover every type
+  types?: ScanType[]; // scan table and map only; stats always cover every type
   duration?: string; // "7days" | "30days" | "90days" | "custom"
   startDate?: string; // yyyy-MM-dd
   endDate?: string; // yyyy-MM-dd
@@ -70,7 +70,6 @@ export interface DashboardFilters {
 
 export interface ListFilters {
   search?: string;
-  type?: ScanType; // fingerprint list only
   sort?: string;
   status?: string;
   page?: number;
@@ -102,7 +101,7 @@ export interface Scan {
 export interface Witomark {
   type: string;
   fingerprint_id: string;
-  linked_product: string | null; // for "wqr" this is expected to be the signature name, as in scan-data
+  linked_product: string | null;
   linked_product_id: number | null;
   linked_printer: string | null;
   linked_printer_code: string | null;
@@ -146,6 +145,7 @@ export interface PrintersResponse {
 // Map view
 // ============================================================
 export interface ScanLocation {
+  type?: ScanType; // added by getScanLocations, the backend does not send it
   reference_id: string;
   latitude: number;
   longitude: number;

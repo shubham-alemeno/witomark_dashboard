@@ -13,6 +13,7 @@ import {
   Scan,
   ScanLocation,
   ScanLocationsResponse,
+  ScanType,
   Subscription,
   UserProfile,
   Witomark
@@ -71,10 +72,58 @@ export const getDashboardStats = async (filters: DashboardFilters = {}): Promise
   return response.data;
 };
 
+const REQUEST_CONCURRENCY = 4;
+
+// Loads pages 2..lastPage, a few at a time
+const fetchRemainingPages = async <T>(lastPage: number, fetchPage: (page: number) => Promise<T>): Promise<T[]> => {
+  const pages: T[] = [];
+  for (let page = 2; page <= lastPage; page += REQUEST_CONCURRENCY) {
+    const batch = Array.from({ length: Math.min(REQUEST_CONCURRENCY, lastPage - page + 1) }, (_, i) => page + i);
+    pages.push(...(await Promise.all(batch.map(fetchPage))));
+  }
+  return pages;
+};
+
+const SCAN_MAX_PAGE_SIZE = 100;
+
+// The endpoint takes one type per request. For several types, any row on page N of the
+// combined list is within the first N * page_size rows of its own type, so load that many
+// of each, merge by time and cut out the page.
 export const getScans = async (filters: DashboardFilters = {}): Promise<Paginated<Scan>> => {
+  const types = filters.types ?? ["qr"];
+  const page = filters.page ?? 1;
+  const pageSize = filters.page_size ?? 20;
+  if (types.length === 1) return getScansOfType(types[0], { ...filters, page, page_size: pageSize });
+
+  const needed = page * pageSize;
+  const chunk = Math.min(needed, SCAN_MAX_PAGE_SIZE);
+  const perType = await Promise.all(
+    types.map(async (type) => {
+      const fetchPage = (p: number) => getScansOfType(type, { ...filters, page: p, page_size: chunk });
+      const first = await fetchPage(1);
+      const rest = await fetchRemainingPages(Math.ceil(Math.min(needed, first.count) / chunk), fetchPage);
+      return { count: first.count, rows: [first, ...rest].flatMap((r) => r.results) };
+    })
+  );
+
+  const direction = filters.sort === "oldest" ? 1 : -1;
+  const rows = perType
+    .flatMap((t) => t.rows)
+    .sort((a, b) => direction * (new Date(a.scan_time).getTime() - new Date(b.scan_time).getTime()));
+  const count = perType.reduce((sum, t) => sum + t.count, 0);
+  return {
+    count,
+    page,
+    page_size: pageSize,
+    total_pages: Math.max(1, Math.ceil(count / pageSize)),
+    results: rows.slice(needed - pageSize, needed)
+  };
+};
+
+const getScansOfType = async (type: ScanType, filters: DashboardFilters): Promise<Paginated<Scan>> => {
   const params = new URLSearchParams();
   buildDurationParams(params, filters);
-  params.set("type", filters.type ?? "qr");
+  params.set("type", type);
   if (filters.search) params.set("search", filters.search);
   if (filters.sort === "oldest") params.set("sort", "oldest");
   if (filters.result && filters.result !== "all") params.set("result", filters.result);
@@ -89,17 +138,25 @@ export const getScans = async (filters: DashboardFilters = {}): Promise<Paginate
 // Map view
 // ============================================================
 // The endpoint returns at most 500 scans a page (newest first). We load every page,
-// up to MAX_LOCATION_PAGES, so a range with thousands of scans still shows them all.
+// up to MAX_LOCATION_PAGES per type, so a range with thousands of scans still shows them all.
 const LOCATION_PAGE_SIZE = 500;
 const MAX_LOCATION_PAGES = 20; // 10,000 scans
-const LOCATION_PAGE_CONCURRENCY = 4;
 
 export const getScanLocations = async (filters: DashboardFilters = {}): Promise<ScanLocationsResponse> => {
+  const perType = await Promise.all((filters.types ?? ["qr"]).map((type) => getScanLocationsOfType(type, filters)));
+  return {
+    // The backend's totals, so the Dashboard can say when the cap cut scans off
+    count: perType.reduce((sum, r) => sum + (r.count ?? r.results.length), 0),
+    results: perType.flatMap((r) => r.results)
+  };
+};
+
+const getScanLocationsOfType = async (type: ScanType, filters: DashboardFilters): Promise<ScanLocationsResponse> => {
   // Same duration params as stats/scan-data, so the map matches the stat cards' range
   const params = new URLSearchParams();
   buildDurationParams(params, filters);
   // The path says "qr" for backward compatibility; `type` picks the marker family
-  params.set("type", filters.type ?? "qr");
+  params.set("type", type);
   params.set("page_size", String(LOCATION_PAGE_SIZE));
   const fetchPage = async (page: number) => {
     params.set("page", String(page));
@@ -113,15 +170,9 @@ export const getScanLocations = async (filters: DashboardFilters = {}): Promise<
     MAX_LOCATION_PAGES
   );
 
-  const pages: ScanLocation[][] = [first.results];
-  const remaining = Array.from({ length: Math.max(0, totalPages - 1) }, (_, i) => i + 2);
-  for (let i = 0; i < remaining.length; i += LOCATION_PAGE_CONCURRENCY) {
-    const batch = await Promise.all(remaining.slice(i, i + LOCATION_PAGE_CONCURRENCY).map(fetchPage));
-    pages.push(...batch.map((b) => b.results));
-  }
-
-  // count stays the backend's total, so the Dashboard can say when the cap cut scans off
-  return { ...first, results: pages.flat() };
+  const rest = await fetchRemainingPages(totalPages, fetchPage);
+  const results = [first, ...rest].flatMap((r) => r.results).map((loc): ScanLocation => ({ ...loc, type }));
+  return { ...first, results };
 };
 
 // ============================================================
@@ -129,19 +180,12 @@ export const getScanLocations = async (filters: DashboardFilters = {}): Promise<
 // ============================================================
 export const getWitomarks = async (filters: ListFilters = {}): Promise<Paginated<Witomark>> => {
   const params = new URLSearchParams();
-  const type = filters.type ?? "qr";
-  // "qr" is the endpoint's default, so the QR request stays as it always was
-  if (type !== "qr") params.set("type", type);
   if (filters.search) params.set("search", filters.search);
   if (filters.status && filters.status !== "All") params.set("status", filters.status);
   params.set("page", String(filters.page ?? 1));
   params.set("page_size", String(filters.page_size ?? 20));
 
   const response = await apiClient.get(`/api/fingerprints/witomarks/?${params.toString()}`);
-  // A backend that doesn't know `type` ignores it and returns QR codes. Never list those as SQR/WQR.
-  if (type !== "qr" && response.data.results.some((w: Witomark) => w.type?.toLowerCase() !== type)) {
-    throw new Error(`witomarks endpoint ignored type=${type}`);
-  }
   return response.data;
 };
 

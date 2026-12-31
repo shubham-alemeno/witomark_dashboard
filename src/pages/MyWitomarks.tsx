@@ -7,18 +7,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import Loader from "@/components/Loader";
 import TablePagination from "@/components/TablePagination";
 import { getWitomarks } from "@/lib/api/methods";
-import { ScanType, Witomark } from "@/lib/api/types";
+import { Witomark } from "@/lib/api/types";
 
 const PAGE_SIZE = 20;
 
-// One list screen for every fingerprint type; the routes pass `type` (and a matching key, so
-// search, filters and page start fresh when moving between them).
-const MyWitomarks = ({ type }: { type: ScanType }) => {
-  const label = type.toUpperCase();
-  // A WQR signature isn't tied to a product or printer, it only has its own name
-  const isWqr = type === "wqr";
-  const columnCount = isWqr ? 3 : 4;
-
+const MyWitomarks = () => {
   const [witomarks, setWitomarks] = useState<Witomark[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -48,7 +41,6 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
         setLoading(true);
         setError(null);
         const response = await getWitomarks({
-          type,
           search: searchQuery,
           status: statusFilter,
           page: filtersChanged ? 1 : currentPage,
@@ -59,7 +51,7 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
         setTotalPages(response.total_pages);
       } catch (err) {
         console.error("Failed to load witomarks:", err);
-        setError(`Failed to load ${label} fingerprints. Please try again.`);
+        setError("Failed to load witomarks. Please try again.");
       } finally {
         setLoading(false);
       }
@@ -74,10 +66,10 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
       {/* Stat card */}
       <Card className="w-fit min-w-56">
         <CardContent className="p-5">
-          <div className="text-sm text-gray-700 text-muted-foreground mb-1">Total {label} Fingerprints</div>
+          <div className="text-sm text-gray-700 text-muted-foreground mb-1">Total QR Fingerprints</div>
           <div className="flex items-center gap-2">
             <img src="/qricon.png" className="w-7 h-7" />
-            <span className="text-2xl font-bold pb-1">{error ? "-" : totalCount}</span>
+            <span className="text-2xl font-bold pb-1">{totalCount}</span>
           </div>
         </CardContent>
       </Card>
@@ -87,10 +79,10 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
         <CardHeader className="p-0 mb-4">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center relative">
-              <div className="w-[380px]">
+              <div className="w-[340px]">
                 <Input
                   type="text"
-                  placeholder={`Search ${label} by Fingerprint Id or ${isWqr ? "Signature Name" : "Linked Product"}`}
+                  placeholder="Search QR by Fingerprint Id or Linked Product"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && setSearchQuery(searchTerm)}
@@ -122,15 +114,15 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
             <TableHeader>
               <TableRow className="bg-gray-100">
                 <TableHead className="pl-4">Fingerprint Id</TableHead>
-                <TableHead>{isWqr ? "Signature Name" : "Linked Product"}</TableHead>
-                {!isWqr && <TableHead>Linked Printer</TableHead>}
+                <TableHead>Linked Product</TableHead>
+                <TableHead>Linked Printer</TableHead>
                 <TableHead>Status</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {error ? (
                 <TableRow>
-                  <TableCell colSpan={columnCount} className="text-center py-8 text-red-600">
+                  <TableCell colSpan={4} className="text-center py-8 text-red-600">
                     {error}
                   </TableCell>
                 </TableRow>
@@ -139,7 +131,7 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
                   <TableRow key={item.fingerprint_id}>
                     <TableCell className="font-medium pl-5 py-4">{item.fingerprint_id}</TableCell>
                     <TableCell className="py-4">{item.linked_product || "-"}</TableCell>
-                    {!isWqr && <TableCell className="py-4">{item.linked_printer || "-"}</TableCell>}
+                    <TableCell className="py-4">{item.linked_printer || "-"}</TableCell>
                     <TableCell className="py-4">
                       <span
                         className={`text-xs font-medium px-2 py-0.5 rounded-full ${
@@ -152,8 +144,8 @@ const MyWitomarks = ({ type }: { type: ScanType }) => {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={columnCount} className="text-center py-8 text-muted-foreground">
-                    No {label} fingerprints found matching your filters.
+                  <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
+                    No QR fingerprints found matching your filters.
                   </TableCell>
                 </TableRow>
               )}

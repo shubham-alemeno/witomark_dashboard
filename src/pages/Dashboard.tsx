@@ -10,6 +10,7 @@ import { DateRangePicker } from "@/components/ui/date-picker";
 import { format } from "date-fns";
 import WorldMap from "@/components/WorldMap";
 import TablePagination from "@/components/TablePagination";
+import { cn } from "@/lib/utils";
 import { getDashboardStats, getScans, getScanLocations } from "@/lib/api/methods";
 import { DashboardStats, Scan, ScanLocation, ScanType } from "@/lib/api/types";
 
@@ -55,7 +56,7 @@ const Dashboard = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("latest");
   const [resultFilter, setResultFilter] = useState("all");
-  const [scanType, setScanType] = useState<ScanType>("qr");
+  const [scanTypes, setScanTypes] = useState<ScanType[]>(SCAN_TYPES.map((t) => t.value));
   const [durationFilter, setDurationFilter] = useState("30days");
   const [customStartDate, setCustomStartDate] = useState<Date | undefined>();
   const [customEndDate, setCustomEndDate] = useState<Date | undefined>();
@@ -86,9 +87,20 @@ const Dashboard = () => {
 
   const customRangeIncomplete = durationFilter === "custom" && (!customStartDate || !customEndDate);
 
-  const scanTypeLabel = SCAN_TYPES.find((t) => t.value === scanType)?.label;
+  const scanTypesLabel = scanTypes.map((t) => t.toUpperCase()).join(" / ");
 
-  // Map markers for the selected scan type
+  // WQR scans carry a signature name instead of a product name
+  const hasWqr = scanTypes.includes("wqr");
+  const nameLabel = !hasWqr ? "Product" : scanTypes.length === 1 ? "Signature" : "Product / Signature";
+
+  // Rebuilt from SCAN_TYPES so the order never depends on click order
+  const toggleScanType = (type: ScanType) =>
+    setScanTypes((prev) => {
+      const next = SCAN_TYPES.map((t) => t.value).filter((v) => (v === type ? !prev.includes(v) : prev.includes(v)));
+      return next.length ? next : prev;
+    });
+
+  // Map markers for the selected scan types
   const locationDataForMap = useMemo(() => {
     // Custom range with a date still missing: show nothing rather than every scan
     if (customRangeIncomplete) return [];
@@ -96,6 +108,7 @@ const Dashboard = () => {
     return scanLocations
       .map((loc, index) => ({
         id: index + 1,
+        type: loc.type,
         lat: loc.latitude,
         lng: loc.longitude,
         status: loc.result,
@@ -117,12 +130,12 @@ const Dashboard = () => {
   // When filters change (not page), always resets to page 1 to avoid a
   // double-fetch: we derive the effective page inside the effect rather
   // than from a separate reset useEffect.
-  const filterKey = `${scanType}|${durationFilter}|${resultFilter}|${searchQuery}|${sortBy}|${customStartDate}|${customEndDate}`;
+  const filterKey = `${scanTypes}|${durationFilter}|${resultFilter}|${searchQuery}|${sortBy}|${customStartDate}|${customEndDate}`;
   const prevFilterKeyRef = React.useRef(filterKey);
   const locationsRequestRef = React.useRef(0);
   const dataRequestRef = React.useRef(0);
 
-  const locationsKey = `${scanType}|${durationFilter}|${customStartDate}|${customEndDate}`;
+  const locationsKey = `${scanTypes}|${durationFilter}|${customStartDate}|${customEndDate}`;
   const rangeFilters = {
     duration: durationFilter,
     startDate: customStartDate ? format(customStartDate, "yyyy-MM-dd") : undefined,
@@ -155,7 +168,7 @@ const Dashboard = () => {
 
         const filters = {
           ...rangeFilters,
-          type: scanType,
+          types: scanTypes,
           search: searchQuery || undefined,
           sort: sortBy,
           result: resultFilter
@@ -196,14 +209,14 @@ const Dashboard = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, currentPage]);
 
-  // Map locations depend only on the scan type and date range, and load independently of the
+  // Map locations depend only on the scan types and date range, and load independently of the
   // stats/table so a failure in one doesn't leave the other showing an old range.
   useEffect(() => {
     if (customRangeIncomplete) return;
     const requestId = ++locationsRequestRef.current;
     setScanLocationsError(null);
     setScanLocationsLoading(true);
-    getScanLocations({ ...rangeFilters, type: scanType })
+    getScanLocations({ ...rangeFilters, types: scanTypes })
       .then((res) => {
         if (requestId !== locationsRequestRef.current) return;
         setScanLocations(res.results);
@@ -278,7 +291,7 @@ const Dashboard = () => {
         <div className="flex flex-col gap-4 min-w-fit">
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-600 min-w-[60px]">Duration:</span>
+              <span className="text-sm text-gray-600">Duration:</span>
               <Select value={durationFilter} onValueChange={setDurationFilter}>
                 <SelectTrigger className="w-40">
                   <SelectValue />
@@ -301,21 +314,6 @@ const Dashboard = () => {
               />
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-gray-600 min-w-[60px]">Type:</span>
-            <Select value={scanType} onValueChange={(v) => setScanType(v as ScanType)}>
-              <SelectTrigger className="w-40" aria-label="Scan type">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SCAN_TYPES.map((t) => (
-                  <SelectItem key={t.value} value={t.value}>
-                    {t.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
           <div className="flex w-fit mx-auto bg-white rounded-lg border-none shadow-sm">
             <Button
               variant={viewType === "list" ? "default" : "ghost"}
@@ -333,6 +331,40 @@ const Dashboard = () => {
             </Button>
           </div>
         </div>
+      </div>
+
+      {/* Scan type filter: applies to both the list and the map */}
+      <div
+        role="group"
+        aria-label="Scan types"
+        className="flex flex-wrap items-center gap-3 bg-white rounded-lg shadow-sm px-5 py-3">
+        <span className="text-sm font-semibold text-gray-900 mr-1">Show scans from:</span>
+        {SCAN_TYPES.map((t) => {
+          const checked = scanTypes.includes(t.value);
+          const isLast = checked && scanTypes.length === 1;
+          return (
+            <label
+              key={t.value}
+              title={isLast ? "At least one type must stay selected" : undefined}
+              className={cn(
+                "flex items-center gap-2 rounded-md border-2 px-4 py-1.5 text-sm font-semibold select-none transition-colors focus-within:ring-2 focus-within:ring-[#02bc5f]/40",
+                checked
+                  ? "border-[#02bc5f] bg-[#e9faf1] text-gray-900"
+                  : "border-gray-200 bg-white text-gray-500 hover:border-gray-300",
+                isLast ? "cursor-not-allowed" : "cursor-pointer"
+              )}>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={isLast}
+                onChange={() => toggleScanType(t.value)}
+                className="h-4 w-4 accent-[#02bc5f]"
+              />
+              {t.label}
+            </label>
+          );
+        })}
+        <span className="text-sm text-gray-500">Select one or more</span>
       </div>
 
       {viewType === "map" ? (
@@ -358,7 +390,7 @@ const Dashboard = () => {
             )}
             {!customRangeIncomplete && !scanLocationsLoading && !scanLocationsError && scanLocations.length === 0 && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 bg-white shadow-md rounded-full px-4 py-1.5 text-sm text-gray-700 pointer-events-none">
-                No {scanTypeLabel} scans with a location in this period
+                No {scanTypesLabel} scans with a location in this period
               </div>
             )}
             {customRangeIncomplete && (
@@ -379,7 +411,7 @@ const Dashboard = () => {
                 <div className="relative flex-1">
                   <div className="w-[300px]">
                     <Input
-                      placeholder={scanType === "wqr" ? "Search signature by name" : "Search product by name"}
+                      placeholder={`Search ${nameLabel.toLowerCase()} by name`}
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && handleSearch()}
@@ -423,8 +455,9 @@ const Dashboard = () => {
               <TableHeader>
                 <TableRow className="border-none bg-gray-100">
                   <TableHead className="text-left font-medium text-gray-900">Result</TableHead>
+                  <TableHead className="text-left font-medium text-gray-900">Type</TableHead>
                   <TableHead className="text-left font-medium text-gray-900">Scan ID</TableHead>
-                  <TableHead className="text-left font-medium text-gray-900">Product Name</TableHead>
+                  <TableHead className="text-left font-medium text-gray-900">{nameLabel} Name</TableHead>
                   <TableHead className="text-left font-medium text-gray-900">Scan time</TableHead>
                   <TableHead className="text-left font-medium text-gray-900">Location</TableHead>
                 </TableRow>
@@ -432,19 +465,19 @@ const Dashboard = () => {
               <TableBody>
                 {loading ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8">
+                    <TableCell colSpan={6} className="text-center py-8">
                       Loading scan data...
                     </TableCell>
                   </TableRow>
                 ) : error ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-red-600">
+                    <TableCell colSpan={6} className="text-center py-8 text-red-600">
                       {error}
                     </TableCell>
                   </TableRow>
                 ) : scans.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-gray-500">
+                    <TableCell colSpan={6} className="text-center py-8 text-gray-500">
                       No scan data found
                     </TableCell>
                   </TableRow>
@@ -452,7 +485,7 @@ const Dashboard = () => {
                   scans.map((scan) => {
                     const coords = parseLatLng(scan.location);
                     return (
-                      <TableRow key={scan.scan_id} className="border-b border-gray-200 hover:bg-gray-50">
+                      <TableRow key={`${scan.type}-${scan.scan_id}`} className="border-b border-gray-200 hover:bg-gray-50">
                         <TableCell>
                           {scan.result === "genuine" || scan.result === "counterfeit" ? (
                             <img
@@ -463,6 +496,11 @@ const Dashboard = () => {
                           ) : (
                             <span className="text-xs text-gray-500 capitalize">{scan.result}</span>
                           )}
+                        </TableCell>
+                        <TableCell>
+                          <span className="rounded bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700">
+                            {scan.type?.toUpperCase()}
+                          </span>
                         </TableCell>
                         <TableCell className="font-medium">{scan.scan_id}</TableCell>
                         <TableCell>{scan.product_name || "-"}</TableCell>

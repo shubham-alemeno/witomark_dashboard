@@ -9,8 +9,6 @@ const pageTitles: Record<string, string> = {
   "/": "Dashboard",
   "/dashboard": "Dashboard",
   "/my-qr-fingerprints": "My QR Fingerprints",
-  "/my-sqr-fingerprints": "My SQR Fingerprints",
-  "/my-wqr-fingerprints": "My WQR Fingerprints",
   "/my-products": "My Products",
   "/my-printers": "My Printers"
 };
